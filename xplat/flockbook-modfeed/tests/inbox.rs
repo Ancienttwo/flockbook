@@ -161,6 +161,54 @@ fn post_checks_its_values() {
 }
 
 #[test]
+fn a_from_too_long_for_a_block_is_refused() {
+    let t = tempfile::tempdir().unwrap();
+    let from = "w".repeat(herdr_core::inbox::META_MAX_BYTES);
+    let e = inbox::post(t.path(), "t1", &from, "done", "x", None, &target(), 0).unwrap_err();
+    assert_eq!(e.0, "usage");
+    assert!(inbox::pending(t.path()).is_empty(), "nothing kept that no deliver could send");
+}
+
+#[test]
+fn each_agent_gets_only_its_own_reports() {
+    let t = tempfile::tempdir().unwrap();
+    let d = t.path();
+    post(d, "for a", None, 0);
+    let b_target = Target { kind: Some("codex".into()), process: Some("77@9".into()) };
+    inbox::post(d, "t1", "t2 docs-worker", "done", "for b", None, &b_target, 10).expect("posted");
+    let mut b = Fake { kind: "codex".into(), process: Some("77@9".into()), ..Fake::idle() };
+    let v = inbox::deliver(d, &mut b, 5000);
+    assert_eq!((result(&v), v["count"].as_u64()), ("delivered", Some(1)), "{v}");
+    let got = herdr_core::inbox::parse_batch(&b.sent[0]).expect("a block");
+    assert_eq!(got.items.iter().map(|i| i.summary.as_str()).collect::<Vec<_>>(), ["for b"]);
+    assert_eq!(inbox::pending(d).iter().map(|r| r.summary.as_str()).collect::<Vec<_>>(), ["for a"], "a's report waits for a");
+    let mut a = Fake::idle();
+    let v = inbox::deliver(d, &mut a, 6000);
+    assert_eq!((result(&v), v["count"].as_u64()), ("delivered", Some(1)), "{v}");
+    assert!(inbox::pending(d).is_empty());
+}
+
+#[test]
+fn a_delivery_that_cannot_be_recorded_is_not_typed_again() {
+    let t = tempfile::tempdir().unwrap();
+    let d = t.path();
+    post(d, "x", None, 0);
+    // `delivered` is a file, so the record cannot be written.
+    std::fs::write(d.join("delivered"), b"").unwrap();
+    let mut a = Fake::idle();
+    let v = inbox::deliver(d, &mut a, 5000);
+    assert_eq!(result(&v), "not_sent", "{v}");
+    assert_eq!(inbox::pending(d).len(), 1, "pending stays as it was");
+    let id = v["id"].as_str().unwrap().to_string();
+    a.log = format!("<fb-inbox v=\"1\" id=\"{id}\"");
+    assert_eq!(result(&inbox::deliver(d, &mut a, 6000)), "not_sent", "still not recorded: the attempt stays");
+    std::fs::remove_file(d.join("delivered")).unwrap();
+    assert_eq!(result(&inbox::deliver(d, &mut a, 7000)), "none");
+    assert_eq!(a.sent.len(), 1, "typed once");
+    assert_eq!(inbox::delivered(d)[0].id, id);
+}
+
+#[test]
 fn delivered_batches_are_capped() {
     let t = tempfile::tempdir().unwrap();
     let mut a = Fake::idle();

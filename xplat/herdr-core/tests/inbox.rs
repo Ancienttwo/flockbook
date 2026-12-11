@@ -86,3 +86,22 @@ fn a_broken_block_shows_as_it_is() {
     assert_eq!(user_visible(&broken).as_deref(), Some(broken.as_str()));
     assert!(inbox::parse_batch(&broken).is_none());
 }
+
+#[test]
+fn a_summary_that_quotes_pasted_content_keeps_its_bytes() {
+    let summary = "pasted: <pasted_content>\n  a\n</pasted_content> done";
+    let (text, _) = inbox::batch_text(&[report(summary)]).expect("short meta");
+    assert_eq!(user_visible(&text).as_deref(), Some(text.as_str()));
+    let line = json!({"type": "user", "uuid": "u1", "timestamp": "2026-12-11T11:30:05.000Z", "message": {"role": "user", "content": text}});
+    let items = herdr_core::parse_lines(&[line.to_string()]);
+    let [item] = items.as_slice() else { panic!("one item: {items:?}") };
+    let ItemKind::UserText(t) = &item.kind else { panic!("a user message: {item:?}") };
+    assert_eq!(inbox::parse_batch(t).expect("reads back").items[0].summary, summary);
+}
+
+#[test]
+fn a_huge_count_is_refused_without_allocating() {
+    let (text, _) = inbox::batch_text(&[report("hello")]).expect("short meta");
+    let huge = text.replacen("count=\"1\"", &format!("count=\"{}\"", usize::MAX), 1);
+    assert!(inbox::parse_batch(&huge).is_none());
+}

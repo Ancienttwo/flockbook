@@ -177,6 +177,10 @@ pub fn post(dir: &Path, to: &str, from: &str, status: &str, summary: &str, key: 
         kind: target.kind.clone(),
         process: target.process.clone(),
     };
+    // A report that no block can hold would stop every later one for this terminal.
+    if inbox::batch_text(&[s.report()]).is_err() {
+        return Err(("usage", "--from is too long for a report".into()));
+    }
     let data = serde_json::to_vec(&s).map_err(|e| ("store", e.to_string()))?;
     write_atomic(dir, "pending", &format!("{now:013}-{id}.json"), &data).map_err(|e| ("store", format!("cannot write the inbox: {e}")))?;
     Ok((id, false))
@@ -212,7 +216,10 @@ pub fn deliver(dir: &Path, agent: &mut dyn Agent, now: i64) -> Value {
     if let Some(a) = read::<Attempt>(&dir.join("attempt.json")) {
         if agent.log_has(&a.id) {
             let sent: Vec<Stored> = reports.iter().filter(|r| a.reports.contains(&r.id)).cloned().collect();
-            settle(dir, &a.id, a.ts, &sent);
+            // Not recorded: the attempt stays, so the next deliver finds the batch in the log again and types nothing.
+            if let Err(e) = settle(dir, &a.id, a.ts, &sent) {
+                return line("not_sent", json!({"id": a.id, "why": format!("cannot record the delivery: {e}")}));
+            }
             reports.retain(|r| !a.reports.contains(&r.id));
         }
         let _ = fs::remove_file(dir.join("attempt.json"));
@@ -230,11 +237,12 @@ pub fn deliver(dir: &Path, agent: &mut dyn Agent, now: i64) -> Value {
     if !matches!(status, AgentStatus::Idle | AgentStatus::Done) {
         return line("wait", json!({"ms": inbox::DEBOUNCE_MS, "status": status.as_str()}));
     }
-    // The reports were for the agent that was there when they were posted. Another one gets none of them.
-    let first = &reports[0];
-    if first.process.is_some() && first.process != process || first.kind.as_deref().is_some_and(|k| k != kind) {
-        return line("changed", json!({"why": "another agent is in this terminal now; the reports stay"}));
+    // A report goes only to the agent that was there when it was posted. The others stay for theirs.
+    reports.retain(|r| r.process.as_ref().is_none_or(|p| Some(p) == process.as_ref()) && r.kind.as_deref().is_none_or(|k| k == kind));
+    if reports.is_empty() {
+        return line("changed", json!({"why": "the reports are for another agent than the one in this terminal now; they stay"}));
     }
+    let first = &reports[0];
     let batch: Vec<Report> = reports.iter().map(Stored::report).collect();
     let (text, id) = match inbox::batch_text(&batch) {
         Ok(x) => x,
@@ -246,11 +254,14 @@ pub fn deliver(dir: &Path, agent: &mut dyn Agent, now: i64) -> Value {
     }
     let result = agent.send(&text, first.kind.as_deref());
     match result.as_str() {
-        "sent" => {
-            settle(dir, &id, now, &reports);
-            let _ = fs::remove_file(dir.join("attempt.json"));
-            line("delivered", json!({"id": id, "count": reports.len()}))
-        }
+        "sent" => match settle(dir, &id, now, &reports) {
+            Ok(()) => {
+                let _ = fs::remove_file(dir.join("attempt.json"));
+                line("delivered", json!({"id": id, "count": reports.len()}))
+            }
+            // Typed but not recorded: the attempt stays, and the next deliver settles it from the log.
+            Err(e) => line("not_sent", json!({"id": id, "send": result, "why": format!("cannot record the delivery: {e}")})),
+        },
         // It may still arrive: the next deliver looks for the batch in the log before it types again.
         "unconfirmed" => line("not_sent", json!({"id": id, "send": result})),
         _ => {
@@ -261,16 +272,14 @@ pub fn deliver(dir: &Path, agent: &mut dyn Agent, now: i64) -> Value {
 }
 
 /// Records `sent` as delivered batch `id` and removes them from pending; keeps the newest `KEEP_DELIVERED` batches.
-fn settle(dir: &Path, id: &str, ts: i64, sent: &[Stored]) {
+/// An error leaves pending as it was.
+fn settle(dir: &Path, id: &str, ts: i64, sent: &[Stored]) -> std::io::Result<()> {
     if sent.is_empty() {
-        return;
+        return Ok(());
     }
     let d = Delivered { v: inbox::VERSION, id: id.into(), ts, reports: sent.to_vec() };
-    if let Ok(data) = serde_json::to_vec(&d) {
-        if write_atomic(dir, "delivered", &format!("{ts:013}-{id}.json"), &data).is_err() {
-            return;
-        }
-    }
+    let data = serde_json::to_vec(&d).map_err(std::io::Error::other)?;
+    write_atomic(dir, "delivered", &format!("{ts:013}-{id}.json"), &data)?;
     for p in files(&dir.join("pending")) {
         if read::<Stored>(&p).is_some_and(|r| sent.iter().any(|s| s.id == r.id)) {
             let _ = fs::remove_file(p);
@@ -280,6 +289,7 @@ fn settle(dir: &Path, id: &str, ts: i64, sent: &[Stored]) {
     for p in old.iter().take(old.len().saturating_sub(KEEP_DELIVERED)) {
         let _ = fs::remove_file(p);
     }
+    Ok(())
 }
 
 /// `inbox list --to`: the pending reports, then the delivered ones, newest batch first (at most `limit` batches).
