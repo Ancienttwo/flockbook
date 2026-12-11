@@ -7,6 +7,7 @@ pub mod commands;
 pub mod config;
 pub mod feed;
 pub mod glance;
+pub mod inbox;
 pub mod install;
 pub mod locate;
 pub mod mdsplit;

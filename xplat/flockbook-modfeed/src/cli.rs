@@ -21,6 +21,11 @@
 //!                            (messages that hold the text, newest first, one part per call; read only)
 //!   flockbook-modfeed open-check --path <file>   (the real file a doc opens, links followed; one `openable` line; read only)
 //!   flockbook-modfeed send   --terminal <addr> --text <s> [--file <path>]... [--expect-kind <k>] [--expect-path <log>]
+//!   flockbook-modfeed inbox post --to <t> [--from <addr name> | --name <name>] --status <s> --summary <text> [--key <k>] [--session <k>]
+//!                            (a report for the agent in <t>; --from defaults to HC_TERMINAL_ID and --name)
+//!   flockbook-modfeed inbox list (--to <t> | --counts) [--session <k>]   (read only)
+//!   flockbook-modfeed inbox deliver --to <t> [--cache <file>]   (types the due reports when the agent is idle or done)
+//!   flockbook-modfeed inbox hint --to <t>   (the command a worker runs to post, with absolute paths)
 //!   flockbook-modfeed helper install --machine <m> --sha256 <hex>   (the helper on another machine; after the user's yes)
 //!   flockbook-modfeed helper remove --machine <m>
 //!   flockbook-modfeed update-check --home <herdr-app home> [--dismiss <version>]   (a newer release? once a day)
@@ -31,7 +36,7 @@
 //! A terminal `m/tN` on another machine: the command runs there, in the helper there (`remote`). Rust only.
 
 use crate::protocol::{JsonLines, PROTOCOL_VERSION, SIDECAR_VERSION};
-use crate::{cards, config, feed, glance, locate, paste, phone, queue, remote, status, summary, update};
+use crate::{cards, config, feed, glance, inbox, locate, paste, phone, queue, remote, status, summary, update};
 use herdr_core::hc::{HcClient, HcSession};
 use herdr_core::PaneScreen;
 use herdr_core::resolver::SessionResolver;
@@ -93,7 +98,7 @@ pub fn run(argv: &[String]) -> String {
     r.out.emit_value(json!({"type": "header", "protocol": PROTOCOL_VERSION, "sidecar": SIDECAR_VERSION, "cmd": cmd}));
     match cmd.as_str() {
         "version" => {
-            r.out.emit_value(json!({"type": "version", "commands": ["version", "feed", "status", "card", "approve", "answer", "send", "paste-image", "helper", "update-check", "queue", "phone", "commands", "glance", "summary", "summary-models", "summary-usage", "resources", "open-check", "search", "picture"], "release": update::release()}));
+            r.out.emit_value(json!({"type": "version", "commands": ["version", "feed", "status", "card", "approve", "answer", "send", "paste-image", "helper", "update-check", "queue", "phone", "commands", "glance", "summary", "summary-models", "summary-usage", "resources", "open-check", "search", "picture", "inbox"], "release": update::release()}));
             r.finish(true)
         }
         "open-check" => {
@@ -219,6 +224,89 @@ pub fn run(argv: &[String]) -> String {
                     r.finish(true)
                 }
                 Err((code, message)) => r.fail(code, &message),
+            }
+        }
+        "inbox" => {
+            let sub = args.first().cloned().unwrap_or_default();
+            let Some(dir) = config::dir(home().as_deref()) else { return r.fail("no-home", "inbox needs --home <herdr-app home>") };
+            let session = HcSession::resolve_env();
+            let key = match opt("--session") {
+                Some(k) if inbox::safe_name(&k) => k,
+                Some(_) => return r.fail("usage", "--session is not a session key"),
+                None => inbox::session_key(&session.socket_path),
+            };
+            let sdir = inbox::session_dir(&dir, &key);
+            let to = opt("--to");
+            if let Some(t) = &to {
+                if t.contains('/') {
+                    return r.fail("inbox-remote-unsupported", "The inbox takes reports for terminals on this machine only.");
+                }
+                if !inbox::safe_name(t) {
+                    return r.fail("usage", &format!("not a terminal address: {t}"));
+                }
+            }
+            let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0);
+            match sub.as_str() {
+                "list" if has("--counts") => {
+                    for l in inbox::counts(&sdir) {
+                        r.out.emit_value(l);
+                    }
+                    r.finish(true)
+                }
+                "list" => {
+                    let Some(t) = to else { return r.fail("usage", "inbox list needs --to <t> or --counts") };
+                    for l in inbox::list(&sdir.join(&t), 50) {
+                        r.out.emit_value(l);
+                    }
+                    r.finish(true)
+                }
+                "hint" => {
+                    let Some(t) = to else { return r.fail("usage", "inbox hint needs --to <t>") };
+                    let (Ok(exe), Some(h)) = (std::env::current_exe(), home()) else { return r.fail("no-home", "inbox hint needs --home <herdr-app home>") };
+                    r.out.emit_value(json!({"type": "hint", "command": inbox::hint(&exe, &h, &key, &t)}));
+                    r.finish(true)
+                }
+                "post" => {
+                    let Some(t) = to else { return r.fail("usage", "inbox post needs --to <t>") };
+                    let from = match (opt("--from"), std::env::var("HC_TERMINAL_ID").ok().filter(|v| !v.is_empty())) {
+                        (Some(f), _) => f,
+                        (None, Some(me)) => opt("--name").map(|n| format!("{me} {n}")).unwrap_or(me),
+                        (None, None) => return r.fail("usage", "inbox post needs --from <addr name> outside an hc terminal"),
+                    };
+                    if !session.is_available() {
+                        return r.fail("no-core", "herdr-core is not running");
+                    }
+                    let ws = match HcClient::new(session, 8, 22).snapshot() {
+                        Ok(ws) => ws,
+                        Err(e) => return r.fail("core", &format!("herdr-core: {e}")),
+                    };
+                    let panes = herdr_core::all_panes(&ws);
+                    let sender = from.split_whitespace().next().unwrap_or_default();
+                    if !panes.iter().any(|p| p.terminal_id == sender) {
+                        return r.fail("inbox-unknown-sender", &format!("no terminal {sender} on this machine"));
+                    }
+                    let Some(agent) = panes.iter().find(|p| p.terminal_id == t).and_then(|p| p.agent.as_ref()) else {
+                        return r.fail("no-terminal", &format!("no agent in terminal {t}"));
+                    };
+                    let target = inbox::Target { kind: Some(agent.kind.clone()), process: agent.process.clone() };
+                    let Some(summary) = opt("--summary") else { return r.fail("usage", "inbox post needs --summary <text>") };
+                    let status = opt("--status").unwrap_or_default();
+                    match inbox::post(&sdir.join(&t), &t, &from, &status, &summary, opt("--key").as_deref(), &target, now) {
+                        Ok((id, dup)) => {
+                            r.out.emit_value(json!({"type": "posted", "id": id, "dup": dup}));
+                            r.finish(true)
+                        }
+                        Err((code, message)) => r.fail(code, &message),
+                    }
+                }
+                "deliver" => {
+                    let Some(t) = to else { return r.fail("usage", "inbox deliver needs --to <t>") };
+                    let cache = opt("--cache").map(PathBuf::from);
+                    let mut live = LiveInbox { terminal: t.clone(), cache, found: None };
+                    r.out.emit_value(inbox::deliver(&sdir.join(&t), &mut live, now));
+                    r.finish(true)
+                }
+                _ => r.fail("usage", "inbox: post, list, deliver, hint"),
             }
         }
         "glance" => {
@@ -469,7 +557,43 @@ pub fn run(argv: &[String]) -> String {
             }
         }
         // `queue` is serve's own, not offered to the mod.
-        _ => r.fail("usage", "commands: version, feed, status, card, approve, answer, send, resources, open-check, search"),
+        _ => r.fail("usage", "commands: version, feed, status, card, approve, answer, send, resources, open-check, search, inbox"),
+    }
+}
+
+/// `inbox deliver`'s view of the target agent: herdr-core is asked only once a batch is due.
+struct LiveInbox {
+    terminal: String,
+    cache: Option<PathBuf>,
+    /// None until asked; then the agent found, or None when there is none.
+    found: Option<Option<Located>>,
+}
+
+/// The agent in a terminal, the locate entry it had before, and the client that found it.
+type Located = (locate::Found, Option<locate::Entry>, HcClient);
+
+impl LiveInbox {
+    fn load(&mut self) -> Option<&Located> {
+        if self.found.is_none() {
+            self.found = Some(find(&self.terminal, self.cache.as_deref(), true).ok().map(|(f, was, c, _)| (f, was, c)));
+        }
+        self.found.as_ref().and_then(Option::as_ref)
+    }
+}
+
+impl inbox::Agent for LiveInbox {
+    fn now(&mut self) -> Option<(herdr_core::AgentStatus, String, Option<String>)> {
+        let a = self.load()?.0.pane.agent.as_ref()?;
+        Some((a.status, a.kind.clone(), a.process.clone()))
+    }
+    fn log_has(&mut self, needle: &str) -> bool {
+        let Some(path) = self.load().and_then(|f| f.0.path.clone()) else { return false };
+        inbox::tail_has(Path::new(&path), needle, inbox::LOG_TAIL)
+    }
+    fn send(&mut self, text: &str, kind: Option<&str>) -> String {
+        let Some((found, was, client)) = self.load() else { return "changed".into() };
+        let log = found.path.as_ref().map(PathBuf::from);
+        cards::send(&found.pane, client, text, &[], log.as_deref(), kind, None, was.as_ref()).result
     }
 }
 

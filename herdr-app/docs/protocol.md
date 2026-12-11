@@ -63,6 +63,10 @@ does not download; `install-isolated.sh` copies the sidecar in.
 | `helper remove` | `--machine <m> [--cache <file>]` | `removed` |
 | `update-check` | `--home <herdr-app home>` `[--dismiss <x.y.z>]` (Rust sidecar only) | `update` |
 | `phone status` / `on` / `off` | `--home <herdr-app home>` (Rust sidecar only) | `phone` |
+| `inbox post` | `--to <t> --status <s> --summary <text>` `[--from <addr name> \| --name <name>]` `[--key <k>]` `[--session <k>]` (Rust sidecar only; this machine) | `posted` |
+| `inbox list` | `--to <t>` or `--counts` `[--session <k>]` | `inbox_item`s, or one `inbox_count` per terminal with pending reports |
+| `inbox deliver` | `--to <t>` `[--cache <file>]` | `inbox_deliver` |
+| `inbox hint` | `--to <t>` | `hint` |
 
 `card`, `commands`, `glance`, `resources` and `open-check` only read; `picture` reads the log and writes only in its `--dir`. `approve` and `answer` send keys to the agent; the mod runs them only when the
 owner presses a button, never on a timer. `send` types a message and presses Enter.
@@ -337,6 +341,7 @@ Cursor ids from the message's line offset (`cx@1290`). The mod keys row heights 
 | `user` | `text`, `ts`, `images` (count, when any) | A right-aligned bubble. |
 | | `pics` (with `--pictures` only) | The pictures as thumbnails under the text (mod: `picture`); also for `serve`. |
 | | `from` (a note from another agent) | One line, "↳ docs-worker: first line", that opens to the whole note. |
+| | `inbox` (reports the inbox delivered; `from` is `"inbox"`) | One line, "↳ 2 reports", that opens to the reports. See [Inbox](#inbox). |
 | `assistant` | `text` (markdown), `ts`, `links` (when it has any) | Full-width markdown; the links can be clicked. |
 | `tools` | `chips`, `ts` | A chip: "Ran 3 commands", expands to the calls. |
 | `perm` | `perm`, `text` (the title), `ts` | The approval card (when `perm.state` is `pending`). |
@@ -796,3 +801,84 @@ machine the text goes as it is.
 - Adding a field or a line type keeps version 1: the mod ignores what it does not know.
 - Removing or renaming a field, or changing what one means, raises `protocol`. The mod and the
   sidecar then ship together.
+
+## Inbox
+
+Worker agents leave short reports for another agent (their orchestrator). The sidecar keeps them as files and types
+them into that agent's box as one block when the agent is free, so reports neither cut into the person's conversation
+nor wake the orchestrator one by one. The rules (frame, summary, ids, debounce) are herdr-core's `inbox` module; its
+`tests/fixtures/inbox/frame.vectors.json` is shared with byok-sdk's report mailbox.
+
+Files: `<home>/flockbook/inbox/v1/<session>/<to>/` with `pending/`, `delivered/` (the newest 200 batches),
+`attempt.json`, `tmp/` and `lock`. `<session>` is a hash of herdr-core's socket path; `inbox hint` puts it in the
+worker's command (`--session`), as the worker's environment may reach herdr-core another way. Only terminals on this
+machine: `--to m/t7` is the error `inbox-remote-unsupported`.
+
+### `posted` (`inbox post`)
+
+```json
+{"dup":false,"id":"9f3c2a51d0e4b7a8","type":"posted"}
+```
+
+`--status` is `done`, `stuck`, `needs_you` or `info`. The summary is trimmed and cut at 300 code points with no
+ellipsis: long text goes in a file the summary names. `--from` defaults to `HC_TERMINAL_ID`, then `--name`; its
+terminal must exist (`inbox-unknown-sender`). The sidecar records the agent kind and process in `<to>`; another
+agent there later gets none of these reports. `id`: 16 hex digits of the sha256 of the canonical JSON
+`["fb-inbox", to, from, key]` (`[summary, ts]` without `--key`). `dup`: the same report was already kept or sent;
+nothing changed.
+
+### `inbox_item`, `inbox_count` (`inbox list`)
+
+```json
+{"delivery":null,"from":"t2 docs-worker","id":"9f3c2a51d0e4b7a8","pending":true,"status":"done","summary":"PR #12 opened","ts":1793670000000,"type":"inbox_item"}
+{"due_at":1793670003000,"pending":1,"to":"t1","type":"inbox_count"}
+```
+
+`--to`: the pending reports, then the reports of the newest 50 delivered batches (`delivery`: their batch id).
+`--counts`: one line per terminal with pending reports, and when they are due.
+
+### `inbox_deliver` (`inbox deliver`)
+
+```json
+{"count":2,"id":"d-7c1e09a2","result":"delivered","type":"inbox_deliver"}
+```
+
+| `result` | Meaning |
+|---|---|
+| `delivered` | The block went in (`id`, `count`). |
+| `wait` | Not yet (`ms`): the batch is due 3000 ms after its **oldest** pending report, the agent is not `idle` or `done` (`status`; hc's `unknown` is not idle), or another `deliver` holds the lock. |
+| `none` | No pending reports. |
+| `changed` | Another agent (kind or process) is in the terminal now. The reports stay. |
+| `not_sent` | `send`'s result was not `sent` (`send`: `box_not_empty`, `unconfirmed`, …). The reports stay. After `unconfirmed`, the next `deliver` first looks for the batch id at the end of the agent's log and does not type it again when it is there. |
+
+`deliver` types with `send`'s checks (key gate, an agent box with text is refused) and hc's own wait for no typing.
+The mod calls it on a timer only with the inbox setting on, only while the person's draft for that agent is empty
+and no send of the mod is running.
+
+The block (one frame per report; sizes are UTF-8 bytes of the body, so a body may quote any line):
+
+```
+<fb-inbox v="1" id="d-7c1e09a2" count="2">
+--- report 1 (13 bytes) ---
+{"at":"2026-12-11T11:30:02Z","from":"t2 docs-worker","id":"9f3c2a51d0e4b7a8","status":"done"}
+PR #12 opened
+--- end report 1 ---
+--- report 2 (…) ---
+…
+--- end report 2 ---
+</fb-inbox>
+```
+
+A user message that is exactly one such block is a `user` row with `from` `"inbox"`, `text` one line per report
+("t2 docs-worker · done: PR #12 opened"), and `inbox` `{id, count, items: [{id, from, status, at, summary}]}`. A block
+that does not read back (a size that does not match, a missing end line) is an ordinary `user` row with the text as
+it is.
+
+### `hint` (`inbox hint`)
+
+```json
+{"command":"'/…/flockbook/bin/flockbook-modfeed' inbox post --home '/…' --session '1a2b…' --to 't1' --status done --summary '<one line: …>'","type":"hint"}
+```
+
+The command a worker runs to post for `<to>`, with absolute paths. An orchestrator puts it in each worker's brief.
+
