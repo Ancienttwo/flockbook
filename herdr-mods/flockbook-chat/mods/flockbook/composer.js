@@ -2,11 +2,11 @@
 // box to reply in. Enter sends through the sidecar's `send`; "+" or a drop attaches files.
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, Textarea, TextareaState } from "gpui-base";
-import { theme, panes, home, exec, window, shared, setShared } from "herdr";
+import { theme, panes, home, exec, window } from "herdr";
 import { agentName, icon, SPIN_MS } from "./state.js";
 import * as sidecar from "./sidecar.js";
 import { setting } from "./config.js";
-import { KEY_BUSY, terminalOf } from "./inbox.js";
+import { setBusy, terminalOf } from "./inbox.js";
 
 export const STATUS_MS = 5000;
 
@@ -183,17 +183,14 @@ export function withoutEnter(now, before) {
 }
 
 // The terminals whose box here has text or files, or whose message is going out: the inbox does not type into them
-// (inbox.js). Kept in shared(), so the copy of the mod that delivers sees what the chat's copy holds.
+// (inbox.js). Kept in shared() under this box's key, so the copy of the mod that delivers sees every box.
 export function busyTerminals(c) {
   const out = [];
   if (c.address && (!c.empty || c.sending || c.files.length)) out.push(c.address);
   for (const [a, d] of c.drafts) if (d.text.trim() || d.files.length) out.push(a);
   return out.map(terminalOf).sort();
 }
-function publishBusy(c) {
-  const now = busyTerminals(c), was = shared(KEY_BUSY) ?? [];
-  if (now.join(",") !== was.join(",")) setShared(KEY_BUSY, now);
-}
+const publishBusy = (c) => setBusy(c.busyKey, busyTerminals(c));
 
 export class Composer {
   // One input box, made here: herdr-app does not let a view make input state while it draws.
@@ -239,6 +236,7 @@ export class Composer {
     this.onNewConversation = null;
     this.onSend = null;          // (address, cx): a message goes out (the chat leaves a jump window)
     this.files = [];
+    this.busyKey = Math.random().toString(36).slice(2);  // this box in the inbox's busy set (each copy of the mod has its own boxes)
     this.sending = false;
     this.note = null;          // { text, bad } under the box, after a send
     this.status = new Map();   // address → status line
@@ -355,7 +353,7 @@ export class Composer {
   addFiles(paths, cx) {
     const add = [...new Set(paths || [])].filter((p) => p && !this.files.includes(p));
     if (!add.length) return;
-    this.files = this.files.concat(add); this.note = null; cx.notify();
+    this.files = this.files.concat(add); this.note = null; publishBusy(this); cx.notify();
   }
 
   // ⌘V: copied files (Finder) are attached like picked files; plain text is typed at the cursor, also with a
@@ -445,7 +443,7 @@ export class Composer {
     const fileChip = (p, i) => h_flex().id(`file-${i}`).h(24).pl(8).pr(4).gap(4).items_center().rounded(8).bg(t.chrome).text_size(12).text_color(t.foreground)
       .child(div().max_w(180).truncate().child(base(p)))
       .child(div().id(`file-x-${i}`).size(16).flex().items_center().justify_center().rounded(4).text_color(t.muted).hover((s) => s.bg(t.hover))
-        .on_click((_e, cx) => { this.files = this.files.filter((f) => f !== p); cx.notify(); }).child("×"));
+        .on_click((_e, cx) => { this.files = this.files.filter((f) => f !== p); publishBusy(this); cx.notify(); }).child("×"));
     return v_flex().id("composer").w_full().px(16).pb(14).pt(6).gap(6).items_center()
       .key_context(PASTE_CONTEXT)
       .on_action(PASTE_ACTION, (_e, cx) => { const text = cx.read_from_clipboard?.(); cx.spawn((cx) => this.paste(cx, text)); })

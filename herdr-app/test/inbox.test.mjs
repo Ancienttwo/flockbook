@@ -1,9 +1,12 @@
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { fake, log, reset } from "./stub/herdr.mjs";
-import { inboxTick, resetInbox, KEY_BUSY, terminalOf } from "../mods/flockbook/inbox.js";
-import { busyTerminals } from "../mods/flockbook/composer.js";
+import { inboxTick, resetInbox, KEY_BUSY, terminalOf, setBusy, busyNow } from "../mods/flockbook/inbox.js";
+import { busyTerminals, Composer } from "../mods/flockbook/composer.js";
 import { noteLine } from "../mods/flockbook/chat.js";
+import { fakeCx } from "./fake-cx.mjs";
+import { byId } from "./stub/ui.mjs";
+import { agent, space } from "./fixtures.mjs";
 import { forgetCommands } from "../mods/flockbook/sidecar.js";
 import { KEY_CONFIG } from "../mods/flockbook/config.js";
 
@@ -49,7 +52,7 @@ test("only due reports for a terminal the person is not typing to", async () => 
     { type: "inbox_count", to: "t2", pending: 1, due_at: 11_000 },
     { type: "inbox_count", to: "t3", pending: 1, due_at: 1_000 },
   ];
-  fake.shared[KEY_BUSY] = ["t3"];
+  fake.shared[KEY_BUSY] = { a: ["t3"] };
   const done = await inboxTick(10_000);
   assert.deepEqual(delivered, ["t1"], "t2 is not due; the person has a draft for t3");
   assert.equal(done[0].result, "delivered");
@@ -75,4 +78,41 @@ test("the busy terminals: the box with text or files, a send going out, drafts",
 test("a delivered batch's line counts its reports", () => {
   assert.equal(noteLine({ from: "inbox", text: "t2 w · done: PR opened\nt3 · stuck: CI", inbox: { count: 2 } }), "↳ 2 reports: t2 w · done: PR opened …");
   assert.equal(noteLine({ from: "t2 docs-worker", text: "Done." }), "↳ docs-worker: Done.");
+});
+
+test("each chat box keeps its own busy terminals; an empty box clears only its own", () => {
+  setBusy("a", ["t1"]);
+  setBusy("b", []);
+  assert.deepEqual([...busyNow()], ["t1"], "a second, empty box does not erase the first box's draft");
+  setBusy("b", ["t2"]);
+  assert.deepEqual([...busyNow()].sort(), ["t1", "t2"]);
+  setBusy("a", []);
+  assert.deepEqual(fake.shared[KEY_BUSY], { b: ["t2"] });
+});
+
+test("the busy set is read again before each delivery", async () => {
+  counts = [
+    { type: "inbox_count", to: "t1", pending: 1, due_at: 0 },
+    { type: "inbox_count", to: "t2", pending: 1, due_at: 0 },
+  ];
+  const deliver = fake.exec;
+  fake.exec = (cmd, args) => {
+    // The person starts a draft for t2 while t1's batch goes out.
+    if (args[1] === "deliver") setBusy("a", ["t2"]);
+    return deliver(cmd, args);
+  };
+  await inboxTick(10_000);
+  assert.deepEqual(delivered, ["t1"]);
+});
+
+test("files in an empty box make its terminal busy; removing them clears it", () => {
+  fake.spaces = [space()];
+  fake.agents = [agent("t1", "idle")];
+  const cx = fakeCx(); const c = new Composer(cx);
+  c.box(fake.agents[0]);
+  c.addFiles(["/tmp/a.png"], cx);
+  assert.deepEqual([...busyNow()], ["t1"]);
+  const el = c.render(fake.agents[0], new Proxy({}, { get: (_t, k) => `#${k}` }));
+  byId(el, "file-x-0")._h.on_click({}, cx);
+  assert.deepEqual([...busyNow()], []);
 });
