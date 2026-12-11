@@ -408,8 +408,9 @@ public struct ConversationParser: Sendable {
 
     /// Tags whose text is the user's own. Claude Code wraps pasted text in `<pasted_content id="…">`. Any other text
     /// that starts with a tag (`<system-reminder>`, `<command-name>`, `<task-notification>`, …) is injected context.
-    /// `hc`: a note another agent sent with `hc send` (see `hcNote`).
-    static let visibleTags: Set<String> = ["pasted_content", "hc"]
+    /// `hc`: a note another agent sent with `hc send` (see `hcNote`). `fb-inbox`: reports the inbox delivered (see
+    /// `inboxReports`); a block that does not read back shows as it is.
+    static let visibleTags: Set<String> = ["pasted_content", "hc", "fb-inbox"]
 
     /// The text to show for a user message, or nil when it is injected context. Pasted blocks lose their wrapper
     /// tags; typed text and pasted blocks keep their order, separated by a blank line.
@@ -448,11 +449,58 @@ public struct ConversationParser: Sendable {
     /// A note from another agent, as herdr-core's `hc send` types it: the whole message is one
     /// `<hc from="t2 name" …>text</hc>` (quoted attributes, no second `</hc>`). The sender as written ("t2 name", or ""
     /// without `from`) and the text. herdr-core `hc_note`, the same rules.
+    /// Reports the inbox delivered are notes too: from "inbox", one line per report ("t2 docs-worker · done: PR #12
+    /// opened"), as the sidecar's rows give them.
     public static func hcNote(_ text: String) -> (from: String, text: String)? {
+        if let reports = inboxReports(text) {
+            return ("inbox", reports.map { "\($0.from) · \($0.status): \($0.summary)" }.joined(separator: "\n"))
+        }
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let m = t.wholeMatch(of: /<hc((?:\s+[\w-]+="[^"]*")*)\s*>(.*)<\/hc>/.dotMatchesNewlines()), !m.2.contains("</hc>") else { return nil }
         let from = m.1.firstMatch(of: /\sfrom="([^"]*)"/).map { String($0.1) } ?? ""
         return (from, String(m.2).trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
+    /// The reports of a message that is exactly one block the inbox delivered: `<fb-inbox v="1" id="…" count="N">`, N
+    /// length-framed reports (a header with the body's size in UTF-8 bytes, one JSON metadata line, the body, an end
+    /// line), `</fb-inbox>`. Anything else is nil. herdr-core `inbox::parse_batch`, the same rules.
+    public static func inboxReports(_ text: String) -> [(from: String, status: String, summary: String)]? {
+        let b = Array(text.utf8)
+        var i = 0
+        func eat(_ s: String) -> Bool {
+            let u = Array(s.utf8)
+            guard b.count - i >= u.count, b[i..<(i + u.count)].elementsEqual(u) else { return false }
+            i += u.count
+            return true
+        }
+        func upTo(_ s: String) -> String? {
+            let u = Array(s.utf8)
+            var j = i
+            while j + u.count <= b.count {
+                if b[j..<(j + u.count)].elementsEqual(u) {
+                    guard let out = String(bytes: b[i..<j], encoding: .utf8) else { return nil }
+                    i = j + u.count
+                    return out
+                }
+                j += 1
+            }
+            return nil
+        }
+        guard eat("<fb-inbox v=\"1\" id=\""), let id = upTo("\""), !id.isEmpty, !id.contains("<"), !id.contains(">"),
+              eat(" count=\""), let c = upTo("\""), let count = Int(c), count > 0, eat(">\n") else { return nil }
+        var out: [(from: String, status: String, summary: String)] = []
+        for n in 1...count {
+            guard eat("--- report \(n) ("), let sz = upTo(" bytes) ---\n"), let size = Int(sz), size >= 0,
+                  let meta = upTo("\n"), meta.utf8.count <= 2048, b.count - i >= size,
+                  let body = String(bytes: b[i..<(i + size)], encoding: .utf8) else { return nil }
+            i += size
+            guard eat("\n--- end report \(n) ---"), n == count || eat("\n") else { return nil }
+            guard let o = (try? JSONSerialization.jsonObject(with: Data(meta.utf8))) as? [String: Any],
+                  let from = o["from"] as? String, let status = o["status"] as? String, o["id"] is String, o["at"] is String else { return nil }
+            out.append((from, status, body))
+        }
+        guard eat("\n</fb-inbox>"), i == b.count else { return nil }
+        return out
     }
 
     /// A note in one line, as the phone page draws it: `↳ <name>: <first line>`. The name is what follows the terminal id

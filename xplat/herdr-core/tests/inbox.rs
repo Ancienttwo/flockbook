@@ -86,3 +86,15 @@ fn a_broken_block_shows_as_it_is() {
     assert_eq!(user_visible(&broken).as_deref(), Some(broken.as_str()));
     assert!(inbox::parse_batch(&broken).is_none());
 }
+
+/// The block Sources/HerdrKitChecks/ChecksCore.swift reads: both parsers agree on it.
+#[test]
+fn the_swift_check_block() {
+    let block = "<fb-inbox v=\"1\" id=\"d-7c1e09a2\" count=\"2\">\n--- report 1 (13 bytes) ---\n{\"at\":\"2026-12-11T11:30:02Z\",\"from\":\"t2 docs-worker\",\"id\":\"9f3c2a51d0e4b7a8\",\"status\":\"done\"}\nPR #12 已开\n--- end report 1 ---\n--- report 2 (39 bytes) ---\n{\"at\":\"2026-12-11T11:30:04Z\",\"from\":\"t3\",\"id\":\"0a1b2c3d4e5f6a7b\",\"status\":\"stuck\"}\nquote: </fb-inbox>\n--- end report 2 ---\n--- end report 2 ---\n</fb-inbox>";
+    let b = inbox::parse_batch(block).expect("reads back");
+    assert_eq!(b.items[0].summary, "PR #12 已开");
+    assert_eq!(b.items[1].summary, "quote: </fb-inbox>\n--- end report 2 ---");
+    for broken in [block.replace("(13 bytes)", "(12 bytes)"), format!("{block} "), format!("x{block}"), block.replace("--- end report 1 ---", ""), block.replace("count=\"2\"", "count=\"0\""), block.replace("(13 bytes)", "(11 bytes)")] {
+        assert!(inbox::parse_batch(&broken).is_none(), "{broken}");
+    }
+}
