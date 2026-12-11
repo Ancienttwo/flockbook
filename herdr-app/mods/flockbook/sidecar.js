@@ -131,6 +131,11 @@ export const summaryModels = (by) => call("summary-models", ["--by", by]);
 // How many times a model ran for a summary since each time in `since` (ms), and how much text went and came
 // (docs/protocol.md, summary-usage). It reads the helper's count; nothing is sent.
 export const summaryUsage = (since) => call("summary-usage", ["--cache", cachePath(), ...since.flatMap((s) => ["--since", String(s)])]);
+// The inbox (docs/protocol.md, Inbox; Rust helper only: ask hasCommand("inbox") first). `inboxCounts`: one
+// `inbox_count` per terminal with pending reports; `inboxDeliver`: types the due ones if that agent is free.
+export const inboxCounts = () => call("inbox", ["list", "--counts"]);
+export const inboxDeliver = (terminal) => call("inbox", ["deliver", "--to", terminal, "--cache", cachePath()]);
+export const inboxHint = (terminal) => call("inbox", ["hint", "--to", terminal]);
 export const summary = (terminal) => call("summary", ["--terminal", terminal, "--cache", cachePath()]);
 // What the agent pointed to (Rust helper only; ask hasCommand("resources") first). `since`: the last `end` cursor.
 // The real file a doc path opens (links followed), or why not: one `openable` line. Ask hasCommand("open-check") first.

@@ -72,6 +72,13 @@ export function oneLine(text) {
   return lines.slice(i + 1).some(Boolean) ? `${lines[i]} …` : lines[i];
 }
 
+// A note's one line: "↳ docs-worker: first line"; reports the inbox delivered: "↳ 2 reports: first one".
+export function noteLine(row) {
+  const n = row.inbox?.count;
+  if (n) return `↳ ${n === 1 ? "1 report" : `${n} reports`}: ${oneLine(row.text)}`;
+  return `↳ ${noteSender(row.from)}: ${oneLine(row.text)}`;
+}
+
 // Who sent a note (a user row with `from`, hc's "t2 docs-worker"): its name, else its terminal.
 export function noteSender(from) {
   const [id, ...name] = String(from ?? "").trim().split(/\s+/);
@@ -425,7 +432,7 @@ export class ChatView {
     const open = this.open.has(row.id);
     const box = v_flex().w_full().py(CHIP_PAD_Y).gap(CHIP_GAP)
       .child(h_flex().child(chip(t)
-        .child(div().max_w(this.colWidth() - 40).truncate().child(`↳ ${noteSender(row.from)}: ${oneLine(row.text)}`))
+        .child(div().max_w(this.colWidth() - 40).truncate().child(noteLine(row)))
         .child(div().flex_none().text_color(t.dim).child(open ? "▴" : "▾"))));
     if (!open) return box;
     return box.child(div().pl(OPEN_INDENT).text_color(t.muted).child(md(row.text, this.colWidth() - OPEN_INDENT)));
