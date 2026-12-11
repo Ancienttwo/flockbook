@@ -800,8 +800,9 @@ pub fn command_text(name: &str, input: &Obj) -> String {
 
 /// Tags whose text is the user's own. Claude Code wraps pasted text in `<pasted_content id="…">`. Any other text
 /// that starts with a tag (`<system-reminder>`, `<command-name>`, `<task-notification>`, …) is injected context.
-/// `hc`: a note another agent sent with `hc send` (see `hc_note`).
-pub const VISIBLE_TAGS: [&str; 2] = ["pasted_content", "hc"];
+/// `hc`: a note another agent sent with `hc send` (see `hc_note`). `fb-inbox`: reports the inbox delivered
+/// (`inbox::parse_batch`); a block that does not read back shows as it is.
+pub const VISIBLE_TAGS: [&str; 3] = ["pasted_content", "hc", "fb-inbox"];
 
 fn tag_re() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
