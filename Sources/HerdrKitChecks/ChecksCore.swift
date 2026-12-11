@@ -119,6 +119,26 @@ import Foundation
                   "<hc from=\"t2\">a</hc><hc from=\"t3\">b</hc>", "<hc from=t2>a</hc>"] {
         check(ConversationParser.hcNote(typed) == nil, "hc note: not a note: \(typed)")
     }
+    // Reports the inbox delivered (herdr-core `inbox`; the same block is in xplat/herdr-core/tests/inbox.rs).
+    let block = "<fb-inbox v=\"1\" id=\"d-7c1e09a2\" count=\"2\">\n--- report 1 (13 bytes) ---\n{\"at\":\"2026-12-11T11:30:02Z\",\"from\":\"t2 docs-worker\",\"id\":\"9f3c2a51d0e4b7a8\",\"status\":\"done\"}\nPR #12 已开\n--- end report 1 ---\n--- report 2 (39 bytes) ---\n{\"at\":\"2026-12-11T11:30:04Z\",\"from\":\"t3\",\"id\":\"0a1b2c3d4e5f6a7b\",\"status\":\"stuck\"}\nquote: </fb-inbox>\n--- end report 2 ---\n--- end report 2 ---\n</fb-inbox>"
+    check(ConversationParser.userVisible(block) == block, "inbox: a delivered block is a user message")
+    let reports = ConversationParser.inboxReports(block)
+    check(reports?.count == 2 && reports?[0].from == "t2 docs-worker" && reports?[0].summary == "PR #12 已开"
+          && reports?[1].status == "stuck" && reports?[1].summary == "quote: </fb-inbox>\n--- end report 2 ---",
+          "inbox: reports read by their byte size, so a body may quote the end lines (\(String(describing: reports)))")
+    let folded = ConversationParser.hcNote(block)
+    check(folded?.from == "inbox" && folded?.text.hasPrefix("t2 docs-worker · done: PR #12 已开\nt3 · stuck: quote:") == true,
+          "inbox: folded as a note from \"inbox\", one line per report")
+    for broken in [block.replacingOccurrences(of: "(13 bytes)", with: "(12 bytes)"), block + " ", "x" + block,
+                   block.replacingOccurrences(of: "--- end report 1 ---", with: ""), block.replacingOccurrences(of: "count=\"2\"", with: "count=\"0\""),
+                   block.replacingOccurrences(of: "(13 bytes)", with: "(11 bytes)")] {
+        check(ConversationParser.inboxReports(broken) == nil, "inbox: not a block: \(broken.prefix(60))")
+        check(ConversationParser.userVisible(broken) == broken || !broken.hasPrefix("<"), "inbox: a broken block shows as it is")
+    }
+    let quoted = "pasted: <pasted_content>\n  a\n</pasted_content> done"
+    let pasted = "<fb-inbox v=\"1\" id=\"d-7c1e09a2\" count=\"1\">\n--- report 1 (\(quoted.utf8.count) bytes) ---\n{\"at\":\"2026-12-11T11:30:02Z\",\"from\":\"t2\",\"id\":\"9f3c2a51d0e4b7a8\",\"status\":\"done\"}\n\(quoted)\n--- end report 1 ---\n</fb-inbox>"
+    check(ConversationParser.userVisible(pasted) == pasted, "inbox: a summary that quotes pasted_content keeps its bytes")
+    check(ConversationParser.inboxReports(ConversationParser.userVisible(pasted) ?? "")?.first?.summary == quoted, "inbox: that block still reads back")
     // The one line the Mac view draws, as the phone page does: the name after the terminal id, else the id, else "agent".
     check(ConversationParser.noteLine(from: "t2 docs-worker", text: "Done: notes updated.\nSee notes.md") == "↳ docs-worker: Done: notes updated. …",
           "hc note line: the name after the terminal id, the first line, and … when more lines follow")
