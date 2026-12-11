@@ -193,6 +193,8 @@ export function busyTerminals(c) {
 const publishBusy = (c) => setBusy(c.busyKey, busyTerminals(c));
 
 // The reports bar's line: how many wait for this agent, and the first of them; else how many went in.
+// The open reports list scrolls past this height, so the chat above keeps its room (up to 50 delivered batches).
+export const REPORTS_MAX_H = 180;
 export function reportsHead(items) {
   const waiting = items.filter((r) => r.pending);
   const n = (k) => k === 1 ? "1 report" : `${k} reports`;
@@ -448,7 +450,8 @@ export class Composer {
       .child(h_flex().w_full().gap(6).items_center().text_size(12).text_color(t.muted)
         .child(div().flex_1().min_w(0).truncate().child(reportsHead(items)))
         .child(div().flex_none().text_color(t.dim).child(this.reportsOpen ? "▴" : "▾")))
-      .when(this.reportsOpen, (el) => el.children(items.map(line)));
+      .when(this.reportsOpen, (el) => el.child(v_flex().id("reports-list").w_full().max_h(REPORTS_MAX_H).overflow_y_scrollbar().gap(4)
+        .children(items.map(line))));
   }
 
   render(agent, t) {

@@ -2,7 +2,7 @@ import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { fake, log, reset } from "./stub/herdr.mjs";
 import { inboxTick, resetInbox, KEY_BUSY, terminalOf, setBusy, busyNow } from "../mods/flockbook/inbox.js";
-import { busyTerminals, Composer, reportsHead } from "../mods/flockbook/composer.js";
+import { busyTerminals, Composer, reportsHead, REPORTS_MAX_H } from "../mods/flockbook/composer.js";
 import { textOf, byId } from "./stub/ui.mjs";
 import { noteLine } from "../mods/flockbook/chat.js";
 import { fakeCx } from "./fake-cx.mjs";
@@ -139,6 +139,8 @@ test("the reports bar: read with the status, shown over the box, a click shows e
   byId(el, "reports")._h.on_click({}, cx);
   el = c.render(fake.agents[0], theme);
   assert.match(textOf(byId(el, "report-1")), /old/);
+  const list = byId(el, "reports-list");
+  assert.equal(list._a.max_h, REPORTS_MAX_H, "a long list scrolls inside the bar");
 });
 
 test("the reports bar is not drawn with the inbox off", async () => {
