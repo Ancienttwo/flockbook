@@ -22,6 +22,10 @@ pub struct FeedRow {
     /// `text` without the `<hc>` tag.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub from: Option<String>,
+    /// A user row that is a batch the inbox delivered (`herdr_core::inbox`): its reports. Such a row also has `from`
+    /// "inbox" and one line per report in `text`, so a mod that does not know `inbox` folds it as a note.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub inbox: Option<FeedInbox>,
     /// Milliseconds since 1970 (Swift encodes a whole Double without a fraction).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ts: Option<i64>,
@@ -44,8 +48,36 @@ pub struct FeedRow {
 
 impl FeedRow {
     pub fn new(k: &str, id: &str, text: Option<String>, ts: Option<i64>) -> FeedRow {
-        FeedRow { kind_tag: "row", k: k.into(), id: id.into(), text, from: None, ts, images: None, pics: None, chips: None, perm: None, question: None, links: None }
+        FeedRow { kind_tag: "row", k: k.into(), id: id.into(), text, from: None, inbox: None, ts, images: None, pics: None, chips: None, perm: None, question: None, links: None }
     }
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct FeedInbox {
+    /// The delivery id (`d-…`).
+    pub id: String,
+    pub count: usize,
+    pub items: Vec<FeedInboxItem>,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct FeedInboxItem {
+    pub id: String,
+    /// The sender as it named itself ("t2 docs-worker").
+    pub from: String,
+    /// "done", "stuck", "needs_you" or "info".
+    pub status: String,
+    /// UTC, seconds ("2026-12-11T11:30:02Z").
+    pub at: String,
+    pub summary: String,
+}
+
+/// The `inbox` of a user message that is one delivered block, else None.
+pub fn inbox_of(s: &str) -> Option<FeedInbox> {
+    let b = herdr_core::inbox::parse_batch(s)?;
+    let items: Vec<FeedInboxItem> =
+        b.items.into_iter().map(|i| FeedInboxItem { id: i.id, from: i.from, status: i.status, at: i.at, summary: i.summary }).collect();
+    Some(FeedInbox { id: b.id, count: items.len(), items })
 }
 
 /// A picture's place in the log: its line's offset, its place in the line, and its fingerprint (16 hex digits).
@@ -288,7 +320,12 @@ fn reply_links(s: &str) -> Vec<crate::resources::FeedLink> {
 }
 
 /// A user row's text and, for a note from another agent, who sent it (the note without its tag).
+/// A delivered inbox block reads as one line per report ("t2 docs-worker · done: summary"), from "inbox".
 pub fn user_text(s: &str) -> (String, Option<String>) {
+    if let Some(b) = inbox_of(s) {
+        let lines: Vec<String> = b.items.iter().map(|i| format!("{} · {}: {}", i.from, i.status, i.summary)).collect();
+        return (cut(&lines.join("\n"), TEXT_CAP), Some("inbox".into()));
+    }
     match herdr_core::conversation::hc_note(s) {
         Some((from, note)) => (cut(&note, TEXT_CAP), Some(from)),
         None => (cut(s, TEXT_CAP), None),
@@ -313,6 +350,7 @@ pub fn row(it: &ConversationItem) -> FeedRow {
             let (text, from) = user_text(s);
             r.text = Some(text);
             r.from = from;
+            r.inbox = inbox_of(s);
             if !it.images.is_empty() {
                 r.images = Some(it.images.len());
             }
