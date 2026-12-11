@@ -2,10 +2,11 @@
 // box to reply in. Enter sends through the sidecar's `send`; "+" or a drop attaches files.
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, Textarea, TextareaState } from "gpui-base";
-import { theme, panes, home, exec, window } from "herdr";
+import { theme, panes, home, exec, window, shared, setShared } from "herdr";
 import { agentName, icon, SPIN_MS } from "./state.js";
 import * as sidecar from "./sidecar.js";
 import { setting } from "./config.js";
+import { KEY_BUSY, terminalOf } from "./inbox.js";
 
 export const STATUS_MS = 5000;
 
@@ -181,6 +182,19 @@ export function withoutEnter(now, before) {
   return now.slice(i, now.length - j) === "\n" ? before : now;
 }
 
+// The terminals whose box here has text or files, or whose message is going out: the inbox does not type into them
+// (inbox.js). Kept in shared(), so the copy of the mod that delivers sees what the chat's copy holds.
+export function busyTerminals(c) {
+  const out = [];
+  if (c.address && (!c.empty || c.sending || c.files.length)) out.push(c.address);
+  for (const [a, d] of c.drafts) if (d.text.trim() || d.files.length) out.push(a);
+  return out.map(terminalOf).sort();
+}
+function publishBusy(c) {
+  const now = busyTerminals(c), was = shared(KEY_BUSY) ?? [];
+  if (now.join(",") !== was.join(",")) setShared(KEY_BUSY, now);
+}
+
 export class Composer {
   // One input box, made here: herdr-app does not let a view make input state while it draws.
   // Each agent's unsent text and files are kept in `drafts` and swapped in when the agent changes.
@@ -204,7 +218,7 @@ export class Composer {
     this.input.on("change", (_e, cx) => {
       const v = this.input.value();
       if (v !== this.typed[1]) this.typed = [this.typed[1], v];
-      const e = !v.trim(); if (e !== this.empty) { this.empty = e; cx.notify(); }
+      const e = !v.trim(); if (e !== this.empty) { this.empty = e; publishBusy(this); cx.notify(); }
       if (this.slashClosed !== null && v !== this.slashClosed) this.slashClosed = null;
       this.pick = 0; this.top = 0; this.wheel = 0;
       if (slashQuery(v) !== null || argQuery(v) !== null) cx.spawn((cx) => this.loadCommands(cx));
@@ -245,6 +259,7 @@ export class Composer {
       this.drafts.delete(a);
       this.setText(d.text); this.files = d.files; this.empty = !d.text.trim();
       this.address = a; this.note = null; this.statusAt = 0;
+      publishBusy(this);
     }
     return a ? this : null;
   }
@@ -380,6 +395,7 @@ export class Composer {
     if (s && !s.items.some((c) => c.name === s.query)) return this.complete(s, s.items[s.pick], cx);
     const files = b.files;
     this.sending = true; this.note = null;
+    publishBusy(this);
     this.onSend?.(a, cx);
     b.setText(""); b.files = [];
     cx.notify();
@@ -397,7 +413,7 @@ export class Composer {
       } else if (done.result === "unconfirmed") {
         this.note = { text: "Sent. The agent did not confirm it yet.", bad: false };
       }
-    } finally { this.sending = false; cx.notify(); }
+    } finally { this.sending = false; publishBusy(this); cx.notify(); }
   }
 
   render(agent, t) {

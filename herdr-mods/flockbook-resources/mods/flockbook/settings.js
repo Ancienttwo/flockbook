@@ -25,6 +25,8 @@ export const SETTINGS = [
     about: "For a tab on another machine, the chat asks before it installs the Flockbook helper there. Never: it does not ask, and nothing runs there. To remove a helper that is already there, choose Ask first." },
   { key: "summaries", title: "Summaries", choices: [["off", "Off", "off"], ["on", "On", "on"]],
     about: "A model writes two lines about an agent's last turn, for the chat's Since you left card. Off: nothing is sent to a model." },
+  { key: "inbox", title: "Reports inbox", choices: [["off", "Off", "off"], ["on", "On", "on"]],
+    about: "Agents leave reports for another agent with the helper's inbox post. On: they go into that agent's box as one message when it is idle or done and your draft for it is empty, and fold into one line in the chat. Off: they wait." },
   // `notes`: a line for the chosen one, under the choices. The row is stacked: its four choices are wide.
   { key: "summary_by", title: "Written by", choices: [["own", "Each agent's own", "own"], ["claude", "Claude Code", "claude"], ["codex", "Codex", "codex"], ["pi", "pi", "pi"]],
     about: "The program that writes the summaries, on its own account.",
@@ -68,7 +70,7 @@ export function modelMatches(models, typed, saved) {
 
 // The sidebar's sections; `parts`: [heading, setting keys] in order.
 export const SECTIONS = [
-  { id: "general", label: "General", icon: "sliders", parts: [["CHAT", ["text_size", "status_row"]], ["WHAT AGENTS DID", ["summaries", "summary_by", "summary_model"]], ["OTHER MACHINES", ["remote_helper"]]] },
+  { id: "general", label: "General", icon: "sliders", parts: [["CHAT", ["text_size", "status_row"]], ["WHAT AGENTS DID", ["summaries", "summary_by", "summary_model", "inbox"]], ["OTHER MACHINES", ["remote_helper"]]] },
   { id: "phone", label: "Phone page", icon: "phone" },
   { id: "updates", label: "Updates", icon: "refresh", parts: [["UPDATES", ["check_updates"]]] },
 ];

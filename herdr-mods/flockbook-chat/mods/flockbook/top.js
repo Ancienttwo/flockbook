@@ -10,6 +10,7 @@ import { loadConfig, pollUpdate, updateDot, stepTextSize } from "./config.js";
 import { dragger, dropPlace } from "./drag.js";
 import { toggleResources, pollResources, panelOpen, badgeFor, KEY_ON, KEY_WIN_W, KEY_SIDE_W } from "./resources.js";
 import { hasCommand } from "./sidecar.js";
+import { inboxTick, INBOX_MS } from "./inbox.js";
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -89,6 +90,9 @@ export function startTop(cx, owner, view) {
   // "top" view) alone and while it is on screen (state.js viewOnScreen). The screens under it draw no badge,
   // and another layout can hold them without the bar.
   if (view !== "top") return;
+  // The inbox: reports for an agent go in when it is free, also while this window is hidden (inbox.js). Only the bar
+  // asks, so one copy of the mod delivers.
+  cx?.timer?.every(INBOX_MS, (cx) => cx?.spawn?.(() => inboxTick()));
   const badge = (cx) => { if (viewOnScreen("top") !== false && windowUp()) cx?.spawn?.((cx) => pollResources(cx)); };
   badge(cx);
   cx?.timer?.every(SYNC_MS * 10, badge);
