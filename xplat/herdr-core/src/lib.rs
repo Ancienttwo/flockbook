@@ -8,6 +8,7 @@ pub mod conversation;
 pub mod error;
 pub mod fake;
 pub mod hc;
+pub mod inbox;
 pub mod keygate;
 pub mod log_image;
 pub mod model;
