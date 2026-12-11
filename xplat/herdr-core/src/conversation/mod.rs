@@ -845,6 +845,10 @@ pub fn user_visible(t: &str) -> Option<String> {
         if !VISIBLE_TAGS.contains(&&m[1]) {
             return None;
         }
+        // An inbox block counts bytes: a summary that quotes a pasted_content tag stays as it is.
+        if &m[1] == crate::inbox::TAG {
+            return Some(t.to_string());
+        }
     } else if is_injected(t) {
         return None;
     }

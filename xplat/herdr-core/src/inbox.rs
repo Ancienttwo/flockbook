@@ -157,7 +157,8 @@ pub fn parse_batch(text: &str) -> Option<Batch> {
     if count == 0 || id.is_empty() || id.contains(['<', '>']) {
         return None;
     }
-    let mut items = Vec::with_capacity(count);
+    // `count` is not trusted: the vector grows only with frames that parse.
+    let mut items = Vec::new();
     for i in 1..=count {
         let label = format!("report {i}");
         let head = format!("--- {label} (");
