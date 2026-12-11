@@ -2,10 +2,10 @@ import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { fake, log, reset } from "./stub/herdr.mjs";
 import { inboxTick, resetInbox, KEY_BUSY, terminalOf, setBusy, busyNow } from "../mods/flockbook/inbox.js";
-import { busyTerminals, Composer } from "../mods/flockbook/composer.js";
+import { busyTerminals, Composer, reportsHead } from "../mods/flockbook/composer.js";
+import { textOf, byId } from "./stub/ui.mjs";
 import { noteLine } from "../mods/flockbook/chat.js";
 import { fakeCx } from "./fake-cx.mjs";
-import { byId } from "./stub/ui.mjs";
 import { agent, space } from "./fixtures.mjs";
 import { forgetCommands } from "../mods/flockbook/sidecar.js";
 import { KEY_CONFIG } from "../mods/flockbook/config.js";
@@ -115,4 +115,40 @@ test("files in an empty box make its terminal busy; removing them clears it", ()
   const el = c.render(fake.agents[0], new Proxy({}, { get: (_t, k) => `#${k}` }));
   byId(el, "file-x-0")._h.on_click({}, cx);
   assert.deepEqual([...busyNow()], []);
+});
+
+const item = (summary, pending, from = "t2 docs-worker", status = "done") => ({ type: "inbox_item", id: summary, from, status, summary, ts: 0, pending, delivery: pending ? null : "d-1" });
+
+test("the reports bar's line: those waiting and the first of them, else how many went in", () => {
+  assert.equal(reportsHead([item("PR #12 opened\nmore", true), item("b", true, "t3", "stuck"), item("c", false)]), "2 reports wait · t2 docs-worker · done: PR #12 opened");
+  assert.equal(reportsHead([item("c", false)]), "1 report in");
+});
+
+test("the reports bar: read with the status, shown over the box, a click shows each report", async () => {
+  fake.spaces = [space()];
+  fake.agents = [agent("t1", "idle")];
+  counts = [item("PR #12 opened", true), item("old", false)];
+  const cx = fakeCx(); const c = new Composer(cx);
+  c.box(fake.agents[0]);
+  await c.pollStatus(cx);
+  assert.ok(log.exec.some(([, a]) => a.slice(0, 4).join(" ") === "inbox list --to t1"));
+  const theme = new Proxy({}, { get: (_t, k) => `#${k}` });
+  let el = c.render(fake.agents[0], theme);
+  assert.match(textOf(byId(el, "reports")), /1 report wait · t2 docs-worker · done: PR #12 opened/);
+  assert.equal(byId(el, "report-0"), null);
+  byId(el, "reports")._h.on_click({}, cx);
+  el = c.render(fake.agents[0], theme);
+  assert.match(textOf(byId(el, "report-1")), /old/);
+});
+
+test("the reports bar is not drawn with the inbox off", async () => {
+  fake.shared[KEY_CONFIG] = { file: {}, bad: false, text: "" };
+  fake.spaces = [space()];
+  fake.agents = [agent("t1", "idle")];
+  counts = [item("x", true)];
+  const cx = fakeCx(); const c = new Composer(cx);
+  c.box(fake.agents[0]);
+  await c.pollStatus(cx);
+  assert.ok(!log.exec.some(([, a]) => a[0] === "inbox"));
+  assert.equal(byId(c.render(fake.agents[0], new Proxy({}, { get: (_t, k) => `#${k}` })), "reports"), null);
 });

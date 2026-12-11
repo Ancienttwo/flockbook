@@ -192,6 +192,16 @@ export function busyTerminals(c) {
 }
 const publishBusy = (c) => setBusy(c.busyKey, busyTerminals(c));
 
+// The reports bar's line: how many wait for this agent, and the first of them; else how many went in.
+export function reportsHead(items) {
+  const waiting = items.filter((r) => r.pending);
+  const n = (k) => k === 1 ? "1 report" : `${k} reports`;
+  if (!waiting.length) return `${n(items.length)} in`;
+  return `${n(waiting.length)} wait · ${reportLine(waiting[0])}`;
+}
+// One report: "t2 docs-worker · done: PR #12 opened".
+export const reportLine = (r) => `${r.from} · ${r.status}: ${String(r.summary ?? "").split("\n")[0]}`;
+
 export class Composer {
   // One input box, made here: herdr-app does not let a view make input state while it draws.
   // Each agent's unsent text and files are kept in `drafts` and swapped in when the agent changes.
@@ -240,6 +250,8 @@ export class Composer {
     this.sending = false;
     this.note = null;          // { text, bad } under the box, after a send
     this.status = new Map();   // address → status line
+    this.reports = new Map();  // address → its inbox reports (inbox_item lines), with the setting `inbox` on
+    this.reportsOpen = false;  // the reports bar shows each report
     this.statusAt = 0;
     this.statusBusy = false;
   }
@@ -347,7 +359,18 @@ export class Composer {
       const before = JSON.stringify(this.status.get(a) ?? null);
       this.status.set(a, line);
       if (JSON.stringify(line) !== before) cx.notify();
+      await this.pollReports(a, cx);
     } finally { this.statusBusy = false; }
+  }
+
+  // The reports other agents left for this one (inbox.js), for the bar over the box. Read with the status.
+  async pollReports(a, cx) {
+    const on = setting("inbox") === "on" && await sidecar.hasCommand("inbox");
+    const r = on ? await sidecar.inboxList(terminalOf(a)) : null;
+    const items = r && !r.error ? r.lines.filter((l) => l.type === "inbox_item") : [];
+    const before = JSON.stringify(this.reports.get(a) ?? []);
+    if (items.length) this.reports.set(a, items); else this.reports.delete(a);
+    if (JSON.stringify(items) !== before) cx.notify();
   }
 
   addFiles(paths, cx) {
@@ -414,11 +437,26 @@ export class Composer {
     } finally { this.sending = false; publishBusy(this); cx.notify(); }
   }
 
+  // The reports bar: one line ("2 reports wait", or the count of those already in), and with a click each report, the
+  // ones still waiting first. The delivered ones are also in the chat, as one folded line a batch.
+  reportsBar(items, t) {
+    const line = (r, i) => h_flex().id(`report-${i}`).w_full().gap(6).items_center().text_size(12)
+      .child(div().flex_none().text_color(r.pending ? t.foreground : t.dim).child(r.pending ? "●" : "✓"))
+      .child(div().flex_1().min_w(0).truncate().text_color(r.pending ? t.foreground : t.muted).child(reportLine(r)));
+    return v_flex().id("reports").w_full().max_w(800).px(12).py(6).gap(4).rounded(12).bg(t.chrome)
+      .on_click((_e, cx) => { this.reportsOpen = !this.reportsOpen; cx.notify(); })
+      .child(h_flex().w_full().gap(6).items_center().text_size(12).text_color(t.muted)
+        .child(div().flex_1().min_w(0).truncate().child(reportsHead(items)))
+        .child(div().flex_none().text_color(t.dim).child(this.reportsOpen ? "▴" : "▾")))
+      .when(this.reportsOpen, (el) => el.children(items.map(line)));
+  }
+
   render(agent, t) {
     const tags = tagsFor(agent, agent ? this.status.get(agent.address) : null);
     const branch = tags.find((x) => x.kind === "branch");
     const b = this.box(agent);
     if (!b) return div();
+    const reports = this.reports.get(agent.address) ?? [];
     const s = this.slash();
     const shown = s ? s.items.slice(s.top, s.top + SLASH_ROWS) : [];
     const row = (c, j) => h_flex().id(`slash-${s.top + j}`).w_full().h(ROW_PX).px(10).gap(10).items_center().rounded(8)
@@ -447,6 +485,7 @@ export class Composer {
     return v_flex().id("composer").w_full().px(16).pb(14).pt(6).gap(6).items_center()
       .key_context(PASTE_CONTEXT)
       .on_action(PASTE_ACTION, (_e, cx) => { const text = cx.read_from_clipboard?.(); cx.spawn((cx) => this.paste(cx, text)); })
+      .when(reports.length > 0, (el) => el.child(this.reportsBar(reports, t)))
       .when(setting("status_row") !== "hide", (el) => el.child(h_flex().id("tags").w_full().max_w(800).gap(5).items_center().overflow_x_scroll().children(tags.map(tag))))
       .when(Boolean(s), (el) => el.child(v_flex().id("slash").w_full().max_w(800).p(4).gap(0).rounded(12).bg(t.raised)
         .border(1).border_color(t.border).shadow_sm().on_scroll_wheel((e, cx) => this.slashWheel(e, cx))
