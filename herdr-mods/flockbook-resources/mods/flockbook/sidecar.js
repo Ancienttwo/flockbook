@@ -136,6 +136,8 @@ export const summaryUsage = (since) => call("summary-usage", ["--cache", cachePa
 export const inboxCounts = () => call("inbox", ["list", "--counts"]);
 export const inboxDeliver = (terminal) => call("inbox", ["deliver", "--to", terminal, "--cache", cachePath()]);
 export const inboxHint = (terminal) => call("inbox", ["hint", "--to", terminal]);
+// One terminal's reports: `inbox_item` lines, the pending ones first, then the newest delivered batches.
+export const inboxList = (terminal) => call("inbox", ["list", "--to", terminal]);
 export const summary = (terminal) => call("summary", ["--terminal", terminal, "--cache", cachePath()]);
 // What the agent pointed to (Rust helper only; ask hasCommand("resources") first). `since`: the last `end` cursor.
 // The real file a doc path opens (links followed), or why not: one `openable` line. Ask hasCommand("open-check") first.
