@@ -417,6 +417,8 @@ public struct ConversationParser: Sendable {
     static func userVisible(_ text: String) -> String? {
         if text.hasPrefix("<") {
             guard let m = text.firstMatch(of: /^<([A-Za-z_][\w-]*)/), visibleTags.contains(String(m.1)) else { return nil }
+            // An inbox block counts bytes: a summary that quotes a pasted_content tag stays as it is.
+            if m.1 == "fb-inbox" { return text }
         } else if isInjected(text) {
             return nil
         }

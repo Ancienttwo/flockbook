@@ -135,6 +135,10 @@ import Foundation
         check(ConversationParser.inboxReports(broken) == nil, "inbox: not a block: \(broken.prefix(60))")
         check(ConversationParser.userVisible(broken) == broken || !broken.hasPrefix("<"), "inbox: a broken block shows as it is")
     }
+    let quoted = "pasted: <pasted_content>\n  a\n</pasted_content> done"
+    let pasted = "<fb-inbox v=\"1\" id=\"d-7c1e09a2\" count=\"1\">\n--- report 1 (\(quoted.utf8.count) bytes) ---\n{\"at\":\"2026-12-11T11:30:02Z\",\"from\":\"t2\",\"id\":\"9f3c2a51d0e4b7a8\",\"status\":\"done\"}\n\(quoted)\n--- end report 1 ---\n</fb-inbox>"
+    check(ConversationParser.userVisible(pasted) == pasted, "inbox: a summary that quotes pasted_content keeps its bytes")
+    check(ConversationParser.inboxReports(ConversationParser.userVisible(pasted) ?? "")?.first?.summary == quoted, "inbox: that block still reads back")
     // The one line the Mac view draws, as the phone page does: the name after the terminal id, else the id, else "agent".
     check(ConversationParser.noteLine(from: "t2 docs-worker", text: "Done: notes updated.\nSee notes.md") == "↳ docs-worker: Done: notes updated. …",
           "hc note line: the name after the terminal id, the first line, and … when more lines follow")
